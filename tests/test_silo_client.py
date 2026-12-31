@@ -98,7 +98,6 @@ def test_silo_sync_creates_season_collection_and_card_badges(monkeypatch):
                 headers={"Authorization": "Bearer test", "If-None-Match": "*"},
                 json={
                     "name": "Leaving Soon Seasons",
-                    "slug": "reclaimerr-leaving-soon-seasons",
                     "managed_by": "reclaimerr",
                     "label": "Leaving Soon",
                     "label_mode": "static",

@@ -188,7 +188,6 @@ class SiloCollectionClient(SiloClient):
         exists = await self._managed_seasons_overlay()
         definition = {
             "name": "Leaving Soon Seasons",
-            "slug": "reclaimerr-leaving-soon-seasons",
             "managed_by": _OVERLAY_OWNER,
             "label": "Leaving Soon",
             "label_mode": "static",
