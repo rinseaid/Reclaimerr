@@ -341,6 +341,7 @@ export interface GeneralSettings {
   leaving_soon_enabled: boolean;
   leaving_soon_movie_collection_title: string;
   leaving_soon_series_collection_title: string;
+  leaving_soon_seasons_collection_title: string;
   leaving_soon_collection_membership: LeavingSoonCollectionMembership;
   leaving_soon_collection_sort: LeavingSoonCollectionSort;
   // Plex "Visible on" hubs; home covers both own and shared users' Home

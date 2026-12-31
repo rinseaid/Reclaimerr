@@ -264,6 +264,9 @@ class EmbyServiceBase:
         series_title: str | None,
         movie_item_ids: set[str],
         series_item_ids: set[str],
+        seasons_title: str | None = None,
+        season_item_ids: set[str] | None = None,
+        season_labels: Mapping[str, str] | None = None,
         collection_sort: LeavingSoonCollectionSort = (
             LeavingSoonCollectionSort.DEFAULT
         ),
@@ -308,12 +311,20 @@ class EmbyServiceBase:
                 poster=series_poster,
                 thumb=series_thumb,
             )
+        del season_labels
+        if seasons_title := str(seasons_title or "").strip():
+            await self._sync_leaving_soon_collection(
+                collection_title=seasons_title,
+                expected_item_ids=season_item_ids or set(),
+                include_item_types="Season",
+            )
 
     async def delete_leaving_soon_collections(
         self,
         *,
         movie_title: str | None = None,
         series_title: str | None = None,
+        seasons_title: str | None = None,
     ) -> None:
         """Delete managed Leaving Soon collections by title."""
         await self.sync_leaving_soon_collections(
@@ -321,6 +332,8 @@ class EmbyServiceBase:
             series_title=series_title,
             movie_item_ids=set(),
             series_item_ids=set(),
+            seasons_title=seasons_title,
+            season_item_ids=set(),
         )
 
     async def prune_leaving_soon_items(
@@ -330,6 +343,9 @@ class EmbyServiceBase:
         series_title: str | None,
         movie_item_ids: set[str],
         series_item_ids: set[str],
+        seasons_title: str | None = None,
+        season_item_ids: set[str] | None = None,
+        season_labels: Mapping[str, str] | None = None,
         collection_sort: LeavingSoonCollectionSort = (
             LeavingSoonCollectionSort.DEFAULT
         ),
@@ -356,6 +372,13 @@ class EmbyServiceBase:
                 collection_title=series_title,
                 item_ids=series_item_ids,
                 include_item_types="Series",
+            )
+        del season_labels
+        if seasons_title := str(seasons_title or "").strip():
+            await self._prune_leaving_soon_collection(
+                collection_title=seasons_title,
+                item_ids=season_item_ids or set(),
+                include_item_types="Season",
             )
 
     async def _prune_leaving_soon_collection(

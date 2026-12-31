@@ -43,6 +43,7 @@ from backend.user_types import (
 )
 from backend.utils.helpers import (
     DEFAULT_LEAVING_SOON_MOVIE_TITLE,
+    DEFAULT_LEAVING_SOON_SEASONS_TITLE,
     DEFAULT_LEAVING_SOON_SERIES_TITLE,
 )
 
@@ -506,6 +507,9 @@ class GeneralSettings(Base):
     leaving_soon_series_collection_title: Mapped[str] = mapped_column(
         String(255), default=DEFAULT_LEAVING_SOON_SERIES_TITLE
     )
+    leaving_soon_seasons_collection_title: Mapped[str] = mapped_column(
+        String(255), default=DEFAULT_LEAVING_SOON_SEASONS_TITLE
+    )
     leaving_soon_collection_membership: Mapped[str] = mapped_column(
         String(32),
         default=LeavingSoonCollectionMembership.ALL_CANDIDATES.value,
@@ -538,7 +542,7 @@ class GeneralSettings(Base):
     leaving_soon_series_thumb_path: Mapped[str | None] = mapped_column(
         String(255), default=None
     )
-    # {service_config_id: {"movies": <title>, "series": <title>}}
+    # {service_config_id: {"movies": <title>, "series": <title>, "seasons": <title>}}
     leaving_soon_last_success_titles: Mapped[dict[str, dict[str, str]]] = mapped_column(
         JSON, default_factory=dict
     )

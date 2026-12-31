@@ -1,9 +1,11 @@
 import asyncio
 import json
+from hashlib import sha256
 from unittest.mock import AsyncMock, call
 
 import pytest
 from niquests import Response
+from niquests.exceptions import HTTPError
 
 from backend.enums import MediaType
 from backend.services.silo import SiloClient
@@ -18,7 +20,288 @@ def _silo_response(
     response._content = json.dumps(body).encode()
     if etag is not None:
         response.headers["ETag"] = etag
+    if status >= 400:
+        response.raise_for_status = lambda: (_ for _ in ()).throw(
+            HTTPError(f"Silo returned {status}")
+        )
     return response
+
+
+def _seasons_slug(title: str = "Leaving Soon Seasons") -> str:
+    digest = sha256(title.encode()).hexdigest()[:20]
+    return f"reclaimerr-leaving-soon-seasons-{digest}"
+
+
+def test_silo_sync_creates_season_collection_and_card_badges(monkeypatch):
+    async def run():
+        client = SiloService("test", "http://silo")
+        movies = {"items": [{"slug": "movies", "description": "Managed by Reclaimerr."}]}
+        responses = {
+            "admin/collections": [
+                _silo_response(200, movies),
+                _silo_response(200, movies),
+                _silo_response(200, {"items": []}),
+            ],
+            "user/libraries": [
+                _silo_response(
+                    200, {"items": [{"id": "1", "name": "TV", "type": "series"}]}
+                )
+            ],
+            "admin/collections/seasons/items/order": [
+                _silo_response(200, etag='"seasons-order"')
+            ],
+            "admin/overlays": [_silo_response(200, {"items": []})],
+        }
+        get = AsyncMock(
+            side_effect=lambda url, **_: responses[
+                url.removeprefix(f"{client.api_url}/")
+            ].pop(0)
+        )
+        post = AsyncMock(return_value=_silo_response(201, {"id": "seasons"}))
+        put = AsyncMock(return_value=_silo_response(200, {"unmatched": 0}))
+        monkeypatch.setattr(client.session, "get", get)
+        monkeypatch.setattr(client.session, "post", post)
+        monkeypatch.setattr(client.session, "put", put)
+        try:
+            await client.sync_leaving_soon_collections(
+                movie_title=None,
+                series_title=None,
+                movie_item_ids=set(),
+                series_item_ids=set(),
+                seasons_title="Leaving Soon Seasons",
+                season_item_ids={"show-b", "show-a"},
+                season_labels={"show-b": "S03", "show-a": "S01, S02"},
+            )
+        finally:
+            await client.close()
+
+        assert post.await_args.kwargs["json"] == {
+            "library_ids": ["1"],
+            "featured": False,
+            "title": "Leaving Soon Seasons",
+            "slug": _seasons_slug(),
+            "description": "Managed by Reclaimerr.",
+            "collection_type": "manual",
+            "visibility": "visible",
+        }
+        assert put.await_args_list == [
+            call(
+                f"{client.api_url}/admin/collections/seasons/items",
+                headers={"Authorization": "Bearer test", "If-Match": '"seasons-order"'},
+                json={
+                    "items": [{"content_id": "show-a"}, {"content_id": "show-b"}]
+                },
+                timeout=30,
+            ),
+            call(
+                f"{client.api_url}/admin/overlays/reclaimerr-leaving-soon-seasons",
+                headers={"Authorization": "Bearer test", "If-None-Match": "*"},
+                json={
+                    "name": "Leaving Soon Seasons",
+                    "slug": "reclaimerr-leaving-soon-seasons",
+                    "managed_by": "reclaimerr",
+                    "label": "Leaving Soon",
+                    "label_mode": "static",
+                    "source": "items",
+                    "default_enabled": True,
+                },
+                timeout=30,
+            ),
+            call(
+                f"{client.api_url}/admin/overlays/"
+                "reclaimerr-leaving-soon-seasons/items",
+                headers={"Authorization": "Bearer test"},
+                json={
+                    "items": [
+                        {"content_id": "show-b", "value": "S03"},
+                        {"content_id": "show-a", "value": "S01, S02"},
+                    ]
+                },
+                timeout=30,
+            ),
+        ]
+
+    asyncio.run(run())
+
+
+def test_silo_sync_updates_owned_season_overlay_and_clears_empty(monkeypatch):
+    async def run():
+        client = SiloService("test", "http://silo")
+        overlay = {
+            "slug": "reclaimerr-leaving-soon-seasons",
+            "managed_by": "reclaimerr",
+        }
+        responses = {
+            "admin/collections": [_silo_response(200, {"items": []})] * 2,
+            "admin/overlays": [
+                _silo_response(200, {"items": [overlay]}),
+                _silo_response(200, {"items": [overlay]}),
+            ],
+            "admin/overlays/reclaimerr-leaving-soon-seasons": [
+                _silo_response(200, overlay, etag='"one"'),
+                _silo_response(200, overlay, etag='"two"'),
+            ],
+        }
+        get = AsyncMock(
+            side_effect=lambda url, **_: responses[
+                url.removeprefix(f"{client.api_url}/")
+            ].pop(0)
+        )
+        put = AsyncMock(return_value=_silo_response(200, {"unmatched": 0}))
+        monkeypatch.setattr(client.session, "get", get)
+        monkeypatch.setattr(client.session, "put", put)
+        try:
+            for labels in ({"show": "S01"}, {}):
+                await client.sync_leaving_soon_collections(
+                    movie_title=None,
+                    series_title=None,
+                    movie_item_ids=set(),
+                    series_item_ids=set(),
+                    seasons_title="Leaving Soon Seasons",
+                    season_item_ids=set(),
+                    season_labels=labels,
+                )
+        finally:
+            await client.close()
+
+        assert [
+            entry.kwargs["headers"]["If-Match"]
+            for entry in put.await_args_list
+            if entry.args[0].endswith("seasons")
+        ] == ['"one"', '"two"']
+        assert put.await_args_list[-1].kwargs["json"] == {"items": []}
+
+    asyncio.run(run())
+
+
+def test_silo_season_overlay_rejects_unmatched_response_and_foreign_owner(monkeypatch):
+    async def run():
+        for body in ({"unmatched": 2}, {"unmatched": ["show"]}):
+            client = SiloService("test", "http://silo")
+            monkeypatch.setattr(
+                client.session,
+                "get",
+                AsyncMock(return_value=_silo_response(200, {"items": []})),
+            )
+            monkeypatch.setattr(
+                client.session,
+                "put",
+                AsyncMock(
+                    side_effect=[_silo_response(201), _silo_response(200, body)]
+                ),
+            )
+            try:
+                with pytest.raises(ValueError, match="did not match every"):
+                    await client._sync_leaving_soon_season_badges({"show": "S01"})
+            finally:
+                await client.close()
+
+        client = SiloService("test", "http://silo")
+        monkeypatch.setattr(
+            client.session,
+            "get",
+            AsyncMock(
+                return_value=_silo_response(
+                    200,
+                    {
+                        "items": [
+                            {
+                                "slug": "reclaimerr-leaving-soon-seasons",
+                                "managed_by": "other",
+                            }
+                        ]
+                    },
+                )
+            ),
+        )
+        monkeypatch.setattr(client.session, "put", AsyncMock())
+        try:
+            with pytest.raises(ValueError, match="another owner"):
+                await client._sync_leaving_soon_season_badges({"show": "S01"})
+            client.session.put.assert_not_awaited()
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_silo_season_overlay_errors_propagate(monkeypatch):
+    async def run():
+        client = SiloService("test", "http://silo")
+        monkeypatch.setattr(
+            client.session,
+            "get",
+            AsyncMock(return_value=_silo_response(404, {"error": "not found"})),
+        )
+        monkeypatch.setattr(client.session, "put", AsyncMock())
+        try:
+            with pytest.raises(HTTPError):
+                await client._sync_leaving_soon_season_badges({})
+            client.session.put.assert_not_awaited()
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_silo_season_delete_and_prune_include_owned_overlay(monkeypatch):
+    async def run():
+        client = SiloService("test", "http://silo")
+        monkeypatch.setattr(
+            client,
+            "_managed_collection",
+            AsyncMock(return_value=("seasons", "admin/collections/seasons")),
+        )
+        monkeypatch.setattr(client, "_remove_managed_collection", AsyncMock())
+        monkeypatch.setattr(
+            client, "_managed_seasons_overlay", AsyncMock(return_value=True)
+        )
+        monkeypatch.setattr(
+            client, "_seasons_overlay_etag", AsyncMock(return_value='"etag"')
+        )
+        delete = AsyncMock(return_value=_silo_response(200))
+        patch = AsyncMock(return_value=_silo_response(200))
+        monkeypatch.setattr(client.session, "delete", delete)
+        monkeypatch.setattr(client.session, "patch", patch)
+        try:
+            await client.delete_leaving_soon_collections(
+                movie_title=None,
+                series_title=None,
+                seasons_title="Leaving Soon Seasons",
+            )
+            await client.prune_leaving_soon_items(
+                movie_title=None,
+                series_title=None,
+                movie_item_ids=set(),
+                series_item_ids=set(),
+                seasons_title="Leaving Soon Seasons",
+                season_item_ids={"show-b", "show-a"},
+            )
+        finally:
+            await client.close()
+
+        delete.assert_awaited_once_with(
+            f"{client.api_url}/admin/overlays/reclaimerr-leaving-soon-seasons",
+            headers={"Authorization": "Bearer test", "If-Match": '"etag"'},
+            timeout=30,
+        )
+        assert patch.await_args_list == [
+            call(
+                f"{client.api_url}/admin/collections/seasons/items",
+                headers={"Authorization": "Bearer test"},
+                json={"remove": [{"content_id": "show-a"}, {"content_id": "show-b"}]},
+                timeout=30,
+            ),
+            call(
+                f"{client.api_url}/admin/overlays/"
+                "reclaimerr-leaving-soon-seasons/items",
+                headers={"Authorization": "Bearer test"},
+                json={"remove": [{"content_id": "show-a"}, {"content_id": "show-b"}]},
+                timeout=30,
+            ),
+        ]
+
+    asyncio.run(run())
 
 
 def test_silo_sync_creates_collections_for_recognized_library_types(monkeypatch):

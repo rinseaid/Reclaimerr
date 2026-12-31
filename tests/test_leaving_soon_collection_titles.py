@@ -80,6 +80,7 @@ class TestLastSuccessTitleNormalization:
         assert normalize_leaving_soon_titles("Old Soon") == LeavingSoonTitles(
             movies="Old Soon [Movies]",
             series="Old Soon [Series]",
+            seasons="Old Soon [Seasons]",
         )
 
     def test_current_mapping_shape_round_trips(self) -> None:

@@ -65,6 +65,7 @@ from backend.tasks.cleanup import (
 )
 from backend.utils.helpers import (
     normalize_leaving_soon_movie_title,
+    normalize_leaving_soon_seasons_title,
     normalize_leaving_soon_series_title,
 )
 
@@ -121,13 +122,14 @@ async def _cleanup_leaving_soon_collections_on_disable(
             await delete_func(
                 movie_title=previous_titles.movies,
                 series_title=previous_titles.series,
+                seasons_title=previous_titles.seasons,
             )
         except Exception as e:
             LOG.warning(
                 "Failed cleaning Leaving Soon collections for "
                 f"{config.service_type.value} (config {config_id}) on disable "
                 f"(titles {previous_titles.movies!r} / "
-                f"{previous_titles.series!r}): {e}"
+                f"{previous_titles.series!r} / {previous_titles.seasons!r}): {e}"
             )
             continue
 
@@ -182,6 +184,9 @@ async def update_general_settings(
     current_leaving_soon_series_title = normalize_leaving_soon_series_title(
         request.leaving_soon_series_collection_title
     )
+    current_leaving_soon_seasons_title = normalize_leaving_soon_seasons_title(
+        request.leaving_soon_seasons_collection_title
+    )
     was_leaving_soon_enabled = bool(settings.leaving_soon_enabled)
     previous_membership = settings.leaving_soon_collection_membership
 
@@ -232,6 +237,7 @@ async def update_general_settings(
     settings.leaving_soon_enabled = request.leaving_soon_enabled
     settings.leaving_soon_movie_collection_title = current_leaving_soon_movie_title
     settings.leaving_soon_series_collection_title = current_leaving_soon_series_title
+    settings.leaving_soon_seasons_collection_title = current_leaving_soon_seasons_title
     if "leaving_soon_collection_membership" in request.model_fields_set:
         settings.leaving_soon_collection_membership = (
             request.leaving_soon_collection_membership.value

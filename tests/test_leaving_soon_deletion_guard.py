@@ -1111,16 +1111,12 @@ class LeavingSoonDeadlineResolutionTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.sessionmaker() as db:
             configs = await cleanup._get_enabled_leaving_soon_configs(db)
-            (
-                _movies,
-                series_by_config,
-                deadlines_by_config,
-            ) = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
+            expected = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
 
-        self.assertEqual(series_by_config, {config_id: {"plex-series"}})
+        self.assertEqual(expected.series, {config_id: {"plex-series"}})
         # 2026-09-01 + the 7 day series delay, not 2026-09-20 + 7
         self.assertEqual(
-            deadlines_by_config[config_id]["plex-series"],
+            expected.deadlines[config_id]["plex-series"],
             datetime(2026, 9, 8, tzinfo=UTC),
         )
 
@@ -1171,16 +1167,12 @@ class LeavingSoonDeadlineResolutionTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.sessionmaker() as db:
             configs = await cleanup._get_enabled_leaving_soon_configs(db)
-            (
-                movies_by_config,
-                _series,
-                deadlines_by_config,
-            ) = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
+            expected = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
 
-        self.assertEqual(movies_by_config, {config_id: {"plex-item"}})
+        self.assertEqual(expected.movies, {config_id: {"plex-item"}})
         # 2026-09-01 + the 14 day movie delay
         self.assertEqual(
-            deadlines_by_config[config_id]["plex-item"],
+            expected.deadlines[config_id]["plex-item"],
             datetime(2026, 9, 15, tzinfo=UTC),
         )
 
@@ -1203,7 +1195,11 @@ class LeavingSoonDeadlineResolutionTests(unittest.IsolatedAsyncioTestCase):
             configs = await cleanup._get_enabled_leaving_soon_configs(db)
             result = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
 
-        self.assertEqual(result, ({}, {}, {}))
+        self.assertEqual(result.movies, {})
+        self.assertEqual(result.series, {})
+        self.assertEqual(result.seasons, {})
+        self.assertEqual(result.season_labels, {})
+        self.assertEqual(result.deadlines, {})
 
     async def test_manual_schedule_without_a_candidate_is_listed_by_its_date(
         self,
@@ -1250,13 +1246,10 @@ class LeavingSoonDeadlineResolutionTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.sessionmaker() as db:
             configs = await cleanup._get_enabled_leaving_soon_configs(db)
-            (
-                movies,
-                _series,
-                deadlines,
-            ) = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
+            expected = await cleanup._build_leaving_soon_expected_item_ids(db, configs)
 
-        self.assertEqual(movies, {config_id: {"plex-item"}})
+        self.assertEqual(expected.movies, {config_id: {"plex-item"}})
         self.assertEqual(
-            deadlines[config_id]["plex-item"], datetime(2026, 12, 1, 3, tzinfo=UTC)
+            expected.deadlines[config_id]["plex-item"],
+            datetime(2026, 12, 1, 3, tzinfo=UTC),
         )

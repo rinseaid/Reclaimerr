@@ -32,10 +32,11 @@
     PAGE_ACCESS_OPTIONS,
   } from "$lib/page-access";
 
-  // Reclaimerr manages exactly these two collections per media server. Keep in
-  // sync with backend/utils/helpers.py.
+  // Reclaimerr manages these three collections per supported media server.
+  // Keep in sync with backend/utils/helpers.py.
   const DEFAULT_LEAVING_SOON_MOVIE_TITLE = "Leaving Soon [Movies]";
   const DEFAULT_LEAVING_SOON_SERIES_TITLE = "Leaving Soon [Series]";
+  const DEFAULT_LEAVING_SOON_SEASONS_TITLE = "Leaving Soon [Seasons]";
   const LEAVING_SOON_MEMBERSHIP_LABELS: Record<
     LeavingSoonCollectionMembership,
     string
@@ -103,6 +104,9 @@
   let leavingSoonSeriesCollectionTitle = $state(
     DEFAULT_LEAVING_SOON_SERIES_TITLE,
   );
+  let leavingSoonSeasonsCollectionTitle = $state(
+    DEFAULT_LEAVING_SOON_SEASONS_TITLE,
+  );
   let leavingSoonCollectionMembership =
     $state<LeavingSoonCollectionMembership>("all_candidates");
   let leavingSoonCollectionSort = $state<LeavingSoonCollectionSort>("default");
@@ -138,10 +142,19 @@
     leavingSoonSeriesCollectionTitle.trim() ||
       DEFAULT_LEAVING_SOON_SERIES_TITLE,
   );
+  const leavingSoonSeasonsTitle = $derived(
+    leavingSoonSeasonsCollectionTitle.trim() ||
+      DEFAULT_LEAVING_SOON_SEASONS_TITLE,
+  );
   const leavingSoonTitlesCollide = $derived(
     leavingSoonEnabled &&
-      leavingSoonMovieTitle.toLowerCase() ===
-        leavingSoonSeriesTitle.toLowerCase(),
+      new Set(
+        [
+          leavingSoonMovieTitle,
+          leavingSoonSeriesTitle,
+          leavingSoonSeasonsTitle,
+        ].map((title) => title.toLowerCase()),
+      ).size !== 3,
   );
   let defaultArrDeleteBehavior = $state<
     "unmonitor" | "unmonitor_only" | "remove_if_empty"
@@ -288,6 +301,7 @@
         leaving_soon_enabled: leavingSoonEnabled,
         leaving_soon_movie_collection_title: leavingSoonMovieTitle,
         leaving_soon_series_collection_title: leavingSoonSeriesTitle,
+        leaving_soon_seasons_collection_title: leavingSoonSeasonsTitle,
         leaving_soon_collection_membership: leavingSoonCollectionMembership,
         leaving_soon_collection_sort: leavingSoonCollectionSort,
         leaving_soon_visible_on_recommended: leavingSoonVisibleOnRecommended,
@@ -544,6 +558,9 @@
         leavingSoonSeriesCollectionTitle =
           settings.leaving_soon_series_collection_title ??
           DEFAULT_LEAVING_SOON_SERIES_TITLE;
+        leavingSoonSeasonsCollectionTitle =
+          settings.leaving_soon_seasons_collection_title ??
+          DEFAULT_LEAVING_SOON_SEASONS_TITLE;
         leavingSoonCollectionMembership =
           settings.leaving_soon_collection_membership ?? "all_candidates";
         leavingSoonCollectionSort =
@@ -846,13 +863,13 @@
         <Switch id="leavingSoonEnabled" bind:checked={leavingSoonEnabled} />
       </div>
       <p class="text-muted-foreground text-sm mb-3">
-        Keep an auto-synced "Leaving Soon" row on enabled Plex, Jellyfin, and
-        Emby servers. Reclaimerr updates these collections after each candidate
-        scan and removes stale entries automatically.
+        Keep auto-synced "Leaving Soon" rows on enabled Plex, Jellyfin, Emby,
+        and Silo servers. Reclaimerr updates these collections after each
+        candidate scan and removes stale entries automatically.
       </p>
 
       {#if leavingSoonEnabled}
-        <div class="grid gap-4 sm:grid-cols-2 max-w-2xl">
+        <div class="grid gap-4 sm:grid-cols-2 max-w-3xl">
           <div>
             <Label for="leavingSoonMovieCollectionTitle" class="mb-2">
               <span class="text-sm text-foreground">Movie Collection Name</span>
@@ -883,16 +900,29 @@
               maxlength={100}
             />
           </div>
+          <div>
+            <Label for="leavingSoonSeasonsCollectionTitle" class="mb-2">
+              <span class="text-sm text-foreground">Season Collection Name</span>
+            </Label>
+            <Input
+              id="leavingSoonSeasonsCollectionTitle"
+              name="leavingSoonSeasonsCollectionTitle"
+              type="text"
+              class="input-hover-el text-foreground placeholder:text-muted-foreground"
+              placeholder={DEFAULT_LEAVING_SOON_SEASONS_TITLE}
+              bind:value={leavingSoonSeasonsCollectionTitle}
+              maxlength={100}
+            />
+          </div>
         </div>
         <p class="text-xs text-muted-foreground mt-2 break-all">
-          Reclaimerr manages exactly these two collections per server. Names are
-          used verbatim - leave a field blank to fall back to
-          <strong>{DEFAULT_LEAVING_SOON_MOVIE_TITLE}</strong>
-          or <strong>{DEFAULT_LEAVING_SOON_SERIES_TITLE}</strong>.
+          Season-scoped deletions appear in their own collection, not as whole
+          series. Silo collection cards identify the affected seasons in an overlay.
+          Names are used verbatim - blanks fall back to defaults.
         </p>
         {#if leavingSoonTitlesCollide}
           <p class="text-xs text-destructive mt-2">
-            The movie and series collections must have different names.
+            The movie, series, and season collections must have different names.
           </p>
         {/if}
         <div class="mt-4 max-w-md">

@@ -367,6 +367,9 @@ class _LeavingSoonSyncServiceFake:
         series_title: str | None,
         movie_item_ids: set[str],
         series_item_ids: set[str],
+        seasons_title: str | None = None,
+        season_item_ids: set[str] | None = None,
+        season_labels: Mapping[str, str] | None = None,
         collection_sort: LeavingSoonCollectionSort = (
             LeavingSoonCollectionSort.DEFAULT
         ),
@@ -383,8 +386,11 @@ class _LeavingSoonSyncServiceFake:
             {
                 "movie_title": movie_title,
                 "series_title": series_title,
+                "seasons_title": seasons_title,
                 "movie_item_ids": set(movie_item_ids),
                 "series_item_ids": set(series_item_ids),
+                "season_item_ids": set(season_item_ids or set()),
+                "season_labels": dict(season_labels or {}),
                 "collection_sort": collection_sort,
                 "item_deadlines": dict(item_deadlines or {}),
                 "movie_poster": movie_poster,
@@ -400,9 +406,10 @@ class _LeavingSoonSyncServiceFake:
         *,
         movie_title: str | None = None,
         series_title: str | None = None,
+        seasons_title: str | None = None,
     ) -> None:
         self.delete_calls.append((movie_title, series_title))
-        failed = self._fail_delete_titles & {movie_title, series_title}
+        failed = self._fail_delete_titles & {movie_title, series_title, seasons_title}
         if failed:
             raise RuntimeError(f"delete failure for {sorted(failed)}")
 
@@ -6640,6 +6647,7 @@ class CleanupScanIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     str(plex_config_id): {
                         "movies": "Leaving Soon [Movies]",
                         "series": "Leaving Soon [Series]",
+                        "seasons": "Leaving Soon [Seasons]",
                     }
                 },
             )
@@ -6960,6 +6968,7 @@ class CleanupScanIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     season_number=1,
                     size=2 * 1024**3,
                     path="/media/series/Season 01",
+                    plex_season_rating_key="plex-season-5003-1",
                 )
             )
             await db.commit()
@@ -6986,7 +6995,8 @@ class CleanupScanIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake_plex.calls), 1)
         call = fake_plex.calls[0]
         self.assertEqual(call["movie_item_ids"], set())
-        self.assertEqual(call["series_item_ids"], {"plex-series-5003"})
+        self.assertEqual(call["series_item_ids"], set())
+        self.assertEqual(call["season_item_ids"], {"plex-season-5003-1"})
 
     async def test_scan_renames_using_last_success_title(self) -> None:
         async with self._sessionmaker() as db:
@@ -7058,6 +7068,7 @@ class CleanupScanIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     str(plex_config_id): {
                         "movies": "Latest Soon [Movies]",
                         "series": "Latest Soon [Series]",
+                        "seasons": "Leaving Soon [Seasons]",
                     }
                 },
             )
@@ -7140,6 +7151,7 @@ class CleanupScanIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     str(plex_config_id): {
                         "movies": "Expiring Films",
                         "series": "Leaving Soon [Series]",
+                        "seasons": "Leaving Soon [Seasons]",
                     }
                 },
             )

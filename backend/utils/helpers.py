@@ -10,6 +10,7 @@ __all__ = [
     "DEFAULT_LEAVING_SOON_BASE_TITLE",
     "DEFAULT_LEAVING_SOON_MOVIE_TITLE",
     "DEFAULT_LEAVING_SOON_SERIES_TITLE",
+    "DEFAULT_LEAVING_SOON_SEASONS_TITLE",
     "MAX_LEAVING_SOON_TITLE_LENGTH",
     "LeavingSoonPosters",
     "LeavingSoonThumbs",
@@ -19,6 +20,7 @@ __all__ = [
     "normalize_leaving_soon_collection_sort",
     "normalize_leaving_soon_movie_title",
     "normalize_leaving_soon_series_title",
+    "normalize_leaving_soon_seasons_title",
     "normalize_leaving_soon_titles",
     "order_leaving_soon_item_ids",
 ]
@@ -26,18 +28,29 @@ __all__ = [
 DEFAULT_LEAVING_SOON_BASE_TITLE = "Leaving Soon"
 DEFAULT_LEAVING_SOON_MOVIE_TITLE = f"{DEFAULT_LEAVING_SOON_BASE_TITLE} [Movies]"
 DEFAULT_LEAVING_SOON_SERIES_TITLE = f"{DEFAULT_LEAVING_SOON_BASE_TITLE} [Series]"
+DEFAULT_LEAVING_SOON_SEASONS_TITLE = f"{DEFAULT_LEAVING_SOON_BASE_TITLE} [Seasons]"
 MAX_LEAVING_SOON_TITLE_LENGTH = 255
 
 
 @dataclass(frozen=True, slots=True)
 class LeavingSoonTitles:
-    """The pair of collection names Reclaimerr manages on a single server."""
+    """The collection names Reclaimerr manages on a single server.
+
+    Legacy reads without a season name fall back to its default for rename
+    cleanup. No legacy collection carried that name, so there is nothing there
+    to destroy. Silo's season collection contains parent shows, not season IDs.
+    """
 
     movies: str
     series: str
+    seasons: str = DEFAULT_LEAVING_SOON_SEASONS_TITLE
 
     def as_dict(self) -> dict[str, str]:
-        return {"movies": self.movies, "series": self.series}
+        return {
+            "movies": self.movies,
+            "series": self.series,
+            "seasons": self.seasons,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +111,11 @@ def normalize_leaving_soon_series_title(value: object) -> str:
     return _normalize_title(value, DEFAULT_LEAVING_SOON_SERIES_TITLE)
 
 
+def normalize_leaving_soon_seasons_title(value: object) -> str:
+    """Normalize the managed season collection title."""
+    return _normalize_title(value, DEFAULT_LEAVING_SOON_SEASONS_TITLE)
+
+
 def normalize_leaving_soon_collection_sort(value: object) -> LeavingSoonCollectionSort:
     """Normalize a persisted collection sort, falling back to the default.
 
@@ -119,7 +137,11 @@ def leaving_soon_titles_from_base_title(value: object) -> LeavingSoonTitles:
     through here keeps a rename made before the upgrade cleanable afterwards.
     """
     base = str(value or "").strip() or DEFAULT_LEAVING_SOON_BASE_TITLE
-    return LeavingSoonTitles(movies=f"{base} [Movies]", series=f"{base} [Series]")
+    return LeavingSoonTitles(
+        movies=f"{base} [Movies]",
+        series=f"{base} [Series]",
+        seasons=f"{base} [Seasons]",
+    )
 
 
 def normalize_leaving_soon_titles(value: object) -> LeavingSoonTitles:
@@ -128,11 +150,13 @@ def normalize_leaving_soon_titles(value: object) -> LeavingSoonTitles:
         return LeavingSoonTitles(
             movies=normalize_leaving_soon_movie_title(value.movies),
             series=normalize_leaving_soon_series_title(value.series),
+            seasons=normalize_leaving_soon_seasons_title(value.seasons),
         )
     if isinstance(value, Mapping):
         return LeavingSoonTitles(
             movies=normalize_leaving_soon_movie_title(value.get("movies")),
             series=normalize_leaving_soon_series_title(value.get("series")),
+            seasons=normalize_leaving_soon_seasons_title(value.get("seasons")),
         )
     return leaving_soon_titles_from_base_title(value)
 

@@ -370,6 +370,9 @@ class PlexService:
         series_title: str | None,
         movie_item_ids: set[str],
         series_item_ids: set[str],
+        seasons_title: str | None = None,
+        season_item_ids: set[str] | None = None,
+        season_labels: Mapping[str, str] | None = None,
         collection_sort: LeavingSoonCollectionSort = (
             LeavingSoonCollectionSort.DEFAULT
         ),
@@ -380,7 +383,7 @@ class PlexService:
         series_thumb: bytes | None = None,
         collection_visibility: LeavingSoonVisibility = LeavingSoonVisibility(),
     ) -> None:
-        """Sync managed Leaving Soon collections for movies and series.
+        """Sync managed Leaving Soon collections for movies, shows and seasons.
 
         Titles are supplied by the caller; a blank title skips that half.
         `item_deadlines` maps a rating key to its auto-delete deadline and is
@@ -413,12 +416,23 @@ class PlexService:
                 poster=series_poster,
                 visibility=collection_visibility,
             )
+        del season_labels  # Silo's series-card badges use these labels.
+        if seasons_title := str(seasons_title or "").strip():
+            await self._sync_leaving_soon_collection_for_type(
+                section_type="season",
+                collection_title=seasons_title,
+                expected_item_ids=season_item_ids or set(),
+                collection_sort=collection_sort,
+                item_deadlines=item_deadlines,
+                visibility=collection_visibility,
+            )
 
     async def delete_leaving_soon_collections(
         self,
         *,
         movie_title: str | None = None,
         series_title: str | None = None,
+        seasons_title: str | None = None,
     ) -> None:
         """Delete managed Leaving Soon collections by title."""
         await self.sync_leaving_soon_collections(
@@ -426,6 +440,8 @@ class PlexService:
             series_title=series_title,
             movie_item_ids=set(),
             series_item_ids=set(),
+            seasons_title=seasons_title,
+            season_item_ids=set(),
         )
 
     async def prune_leaving_soon_items(
@@ -435,6 +451,9 @@ class PlexService:
         series_title: str | None,
         movie_item_ids: set[str],
         series_item_ids: set[str],
+        seasons_title: str | None = None,
+        season_item_ids: set[str] | None = None,
+        season_labels: Mapping[str, str] | None = None,
         collection_sort: LeavingSoonCollectionSort = (
             LeavingSoonCollectionSort.DEFAULT
         ),
@@ -459,6 +478,15 @@ class PlexService:
                 item_ids=series_item_ids,
                 collection_sort=collection_sort,
                 poster=series_poster,
+                visibility=collection_visibility,
+            )
+        del season_labels
+        if seasons_title := str(seasons_title or "").strip():
+            await self._prune_leaving_soon_collection_for_type(
+                section_type="season",
+                collection_title=seasons_title,
+                item_ids=season_item_ids or set(),
+                collection_sort=collection_sort,
                 visibility=collection_visibility,
             )
 
@@ -618,7 +646,8 @@ class PlexService:
         sections = await self.get_library_sections()
         section_ids: list[str] = []
         for section in sections:
-            if str(section.get("type", "")).strip().lower() != section_type:
+            library_type = str(section.get("type", "")).strip().lower()
+            if library_type != ("show" if section_type == "season" else section_type):
                 continue
             section_key = str(section.get("key", "")).strip()
             if section_key:
@@ -751,7 +780,7 @@ class PlexService:
         uri_prefix = await self._get_collection_item_uri_prefix()
         create_url = f"{self.plex_url}/library/collections"
         create_params = {
-            "type": "1" if section_type == "movie" else "2",
+            "type": {"movie": "1", "show": "2", "season": "3"}[section_type],
             "title": collection_title,
             "smart": "0",
             "sectionId": section_id,

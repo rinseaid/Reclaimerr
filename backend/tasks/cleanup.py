@@ -192,9 +192,17 @@ from backend.services.candidate_blockers import (
     UNAVAILABLE_RULE_IDS_KEY,
     load_candidate_blockers,
 )
+from backend.services.candidate_lifecycle import (
+    candidate_scope as candidate_target_scope,
+)
 from backend.services.candidate_lifecycle import reconcile_candidate_schedule_events
 from backend.services.episode_ordering import EpisodeOrderingSnapshot
 from backend.services.leaving_soon import load_scheduled_leaving_soon
+from backend.services.leaving_soon_targets import (
+    LeavingSoonExpectedItems,
+    build_leaving_soon_targets,
+    scheduled_leaving_soon_targets,
+)
 from backend.services.lifecycle_webhooks import (
     dispatch_candidate_file_event,
     enqueue_event_deliveries,
@@ -277,6 +285,7 @@ from backend.utils.helpers import (
     LeavingSoonVisibility,
     normalize_leaving_soon_collection_sort,
     normalize_leaving_soon_movie_title,
+    normalize_leaving_soon_seasons_title,
     normalize_leaving_soon_series_title,
     normalize_leaving_soon_titles,
 )
@@ -2799,10 +2808,13 @@ async def _managed_collection_names(db: AsyncSession) -> set[str]:
         series=normalize_leaving_soon_series_title(
             getattr(settings_row, "leaving_soon_series_collection_title", None)
         ),
+        seasons=normalize_leaving_soon_seasons_title(
+            getattr(settings_row, "leaving_soon_seasons_collection_title", None)
+        ),
     )
     return {
         normalized
-        for title in (titles.movies, titles.series)
+        for title in (titles.movies, titles.series, titles.seasons)
         if (normalized := _normalized_rule_collection_name(title))
     }
 
@@ -5451,6 +5463,7 @@ async def _load_leaving_soon_collection_settings(
     default_titles = LeavingSoonTitles(
         movies=normalize_leaving_soon_movie_title(None),
         series=normalize_leaving_soon_series_title(None),
+        seasons=normalize_leaving_soon_seasons_title(None),
     )
     if settings_row is None:
         return (
@@ -5469,6 +5482,9 @@ async def _load_leaving_soon_collection_settings(
         ),
         series=normalize_leaving_soon_series_title(
             settings_row.leaving_soon_series_collection_title
+        ),
+        seasons=normalize_leaving_soon_seasons_title(
+            settings_row.leaving_soon_seasons_collection_title
         ),
     )
     last_success_titles = await normalize_leaving_soon_last_success_titles(
@@ -5507,110 +5523,17 @@ async def _get_enabled_leaving_soon_configs(db: AsyncSession) -> list[ServiceCon
     return list(rows)
 
 
-def _append_config_item_id(
-    expected_items_by_config: dict[int, set[str]],
-    *,
-    config_id: int | None,
-    item_id: str | None,
-) -> None:
-    if config_id is None:
-        return
-    normalized_item_id = str(item_id or "").strip()
-    if not normalized_item_id:
-        return
-    expected_items_by_config.setdefault(config_id, set()).add(normalized_item_id)
-
-
-def _leaving_soon_config_id_resolver(
-    configs: list[ServiceConfig],
-) -> Callable[[Service], int | None]:
-    """Build a `service_type -> config_id` resolver for tables with no
-    config_id column of their own (MovieVersion, SeriesServiceRef).
-
-    Those tables are written by the main config only, so a row whose service
-    matches the CURRENT main server's type is unambiguously attributed to it.
-    A row whose service matches some other (non-main) type is legacy/stale
-    data - from before a main-server swap, or from before this table had a
-    single-writer invariant - and is attributed to whichever enabled config of
-    that type comes first; this can't be perfectly precise if two configs
-    share that non-main type, but it never misattributes to the wrong TYPE,
-    and it never affects the main config's own item set.
-    """
-    main_config = next((config for config in configs if config.is_main), None)
-    config_id_by_type: dict[Service, int] = {}
-    for config in configs:
-        config_id_by_type.setdefault(config.service_type, config.id)
-
-    def _resolve(service: Service) -> int | None:
-        if main_config is not None and service == main_config.service_type:
-            return main_config.id
-        return config_id_by_type.get(service)
-
-    return _resolve
-
-
-def _record_item_deadline(
-    deadlines_by_config: dict[int, dict[str, datetime]],
-    *,
-    config_id: int | None,
-    item_id: str | None,
-    deadline: datetime | None,
-) -> None:
-    """Track the soonest deletion deadline seen for a server item.
-
-    One server item can back several candidates - a series with both a
-    season-scoped and an episode-scoped candidate resolves to the same rating
-    key - so the earliest deadline wins.
-    """
-    if config_id is None or deadline is None:
-        return
-    normalized_item_id = str(item_id or "").strip()
-    if not normalized_item_id:
-        return
-    config_deadlines = deadlines_by_config.setdefault(config_id, {})
-    current = config_deadlines.get(normalized_item_id)
-    if current is None or deadline < current:
-        config_deadlines[normalized_item_id] = deadline
-
-
 async def _build_scheduled_leaving_soon_item_ids(
     db: AsyncSession,
     configs: list[ServiceConfig],
-) -> tuple[dict[int, set[str]], dict[int, set[str]], dict[int, dict[str, datetime]]]:
-    movies: dict[int, set[str]] = {}
-    series: dict[int, set[str]] = {}
-    deadlines: dict[int, dict[str, datetime]] = {}
+) -> LeavingSoonExpectedItems:
     if not configs:
-        return movies, series, deadlines
-
-    config_ids = {config.id for config in configs}
-    target_deadlines: dict[MediaItemTarget, datetime] = {}
-    for item in await load_scheduled_leaving_soon(db):
-        # Series collections contain shows, even for season or episode schedules.
-        target = MediaItemTarget(
-            item.media_type,
-            item.media_id,
-            "series" if item.media_type is MediaType.SERIES else item.scope,
-            movie_version_id=item.movie_version_id,
-        )
-        target_deadlines.setdefault(target, item.delete_at)
-
-    for target, items in (await load_media_server_items(db, target_deadlines)).items():
-        expected = movies if target.media_type is MediaType.MOVIE else series
-        for item in items:
-            config_id = item.source_service_config_id
-            if config_id not in config_ids:
-                continue
-            _append_config_item_id(
-                expected, config_id=config_id, item_id=item.source_item_id
-            )
-            _record_item_deadline(
-                deadlines,
-                config_id=config_id,
-                item_id=item.source_item_id,
-                deadline=target_deadlines[target],
-            )
-    return movies, series, deadlines
+        return LeavingSoonExpectedItems()
+    return await build_leaving_soon_targets(
+        db,
+        scheduled_leaving_soon_targets(await load_scheduled_leaving_soon(db)),
+        allowed_config_ids={config.id for config in configs},
+    )
 
 
 async def _build_leaving_soon_expected_item_ids(
@@ -5618,26 +5541,16 @@ async def _build_leaving_soon_expected_item_ids(
     configs: list[ServiceConfig],
     *,
     membership: str = LeavingSoonCollectionMembership.ALL_CANDIDATES.value,
-) -> tuple[dict[int, set[str]], dict[int, set[str]], dict[int, dict[str, datetime]]]:
-    """Resolve expected Leaving Soon item IDs, keyed by service_config_id.
-
-    MovieVersion/SeriesServiceRef have no config_id column of their own, so
-    their rows are attributed via `_leaving_soon_config_id_resolver`.
-    SupplementalMediaMatch rows (from linked servers) already carry their own
-    source_service_config_id.
-
-    The third return value maps each item ID to its auto-delete deadline, which
-    is what the `leaving_soonest` collection sort orders by. It is populated
-    unconditionally - it costs one extra rule query and no per-candidate work -
-    so callers that don't sort simply ignore it.
-    """
+    series_only: bool = False,
+) -> LeavingSoonExpectedItems:
+    """Resolve expected Leaving Soon item IDs, season labels, and deadlines."""
     if membership == LeavingSoonCollectionMembership.SCHEDULED_ONLY:
-        return await _build_scheduled_leaving_soon_item_ids(db, configs)
-
-    resolve_config_id = _leaving_soon_config_id_resolver(configs)
-    movie_expected_by_config: dict[int, set[str]] = {}
-    series_expected_by_config: dict[int, set[str]] = {}
-    deadlines_by_config: dict[int, dict[str, datetime]] = {}
+        result = await _build_scheduled_leaving_soon_item_ids(db, configs)
+        if not series_only:
+            return result
+        result.seasons = {}
+        result.season_labels = {}
+        return result
 
     candidate_rows = (
         await db.execute(
@@ -5647,6 +5560,8 @@ async def _build_leaving_soon_expected_item_ids(
                 ReclaimCandidate.movie_id,
                 ReclaimCandidate.movie_version_id,
                 ReclaimCandidate.series_id,
+                ReclaimCandidate.season_id,
+                ReclaimCandidate.episode_id,
                 ReclaimCandidate.matched_rule_ids,
                 ReclaimCandidate.created_at,
                 ReclaimCandidate.auto_delete_timer_started_at,
@@ -5658,25 +5573,17 @@ async def _build_leaving_soon_expected_item_ids(
 
     # a manual schedule keeps its media in the collection, with its own date,
     # even after a rescan removed the candidate row that first flagged it
-    manual_by_movie: dict[int, datetime] = {}
-    manual_by_version: dict[int, datetime] = {}
-    manual_by_series: dict[int, datetime] = {}
-    for schedule in await active_schedules(db):
-        if schedule.state not in ("scheduled", "running"):
-            continue
-        target = schedule.target
-        when = ensure_utc(schedule.scheduled_at)
-        if target["media_type"] == MediaType.SERIES.value:
-            bucket, key = manual_by_series, target["media_id"]
-        elif target["scope"] == "version" and target.get("movie_version_id"):
-            bucket, key = manual_by_version, target["movie_version_id"]
-        else:
-            bucket, key = manual_by_movie, target["media_id"]
-        bucket[int(key)] = min(when, bucket.get(int(key), when))
-    if not candidate_rows and not (
-        manual_by_movie or manual_by_version or manual_by_series
-    ):
-        return movie_expected_by_config, series_expected_by_config, deadlines_by_config
+    target_deadlines: dict[MediaItemTarget, datetime] = {}
+    schedules = [
+        schedule
+        for schedule in await active_schedules(db)
+        if schedule.state in ("scheduled", "running")
+    ]
+    for schedule in schedules:
+        item_target = MediaItemTarget.from_schedule(schedule.target)
+        target_deadlines[item_target] = ensure_utc(schedule.scheduled_at)
+    if not candidate_rows and not target_deadlines:
+        return LeavingSoonExpectedItems()
 
     (
         rule_actions_by_id,
@@ -5688,19 +5595,6 @@ async def _build_leaving_soon_expected_item_ids(
     )
     pressure_rules = pressure_rule_ids(settings_row)
     reviewed_deadlines = await pressure_review_deadlines(db, settings_row)
-
-    movie_candidate_version_ids: set[int] = set()
-    movie_candidate_ids: set[int] = set()
-    series_candidate_ids: set[int] = set()
-    # media db id -> soonest deadline across every candidate touching it
-    deadline_by_movie_id: dict[int, datetime] = {}
-    deadline_by_version_id: dict[int, datetime] = {}
-    deadline_by_series_id: dict[int, datetime] = {}
-
-    def _keep_soonest(target: dict[int, datetime], key: int, value: datetime) -> None:
-        current = target.get(key)
-        if current is None or value < current:
-            target[key] = value
 
     for row in candidate_rows:
         media_type = row.media_type
@@ -5730,175 +5624,40 @@ async def _build_leaving_soon_expected_item_ids(
             deadline = min(policy.eligible_at, reviewed_deadline)
         else:
             deadline = policy.eligible_at
-        if media_type == MediaType.MOVIE:
-            if row.movie_id is not None:
-                movie_candidate_ids.add(int(row.movie_id))
-                _keep_soonest(deadline_by_movie_id, int(row.movie_id), deadline)
-            if row.movie_version_id is not None:
-                movie_candidate_version_ids.add(int(row.movie_version_id))
-                _keep_soonest(
-                    deadline_by_version_id, int(row.movie_version_id), deadline
-                )
+        media_id = row.movie_id if media_type is MediaType.MOVIE else row.series_id
+        if media_id is None:
             continue
-        if media_type == MediaType.SERIES and row.series_id is not None:
-            series_candidate_ids.add(int(row.series_id))
-            _keep_soonest(deadline_by_series_id, int(row.series_id), deadline)
+        scope = candidate_target_scope(row)
+        target = MediaItemTarget(
+            media_type=media_type,
+            media_id=int(media_id),
+            scope=scope,
+            movie_version_id=row.movie_version_id,
+            season_id=row.season_id,
+            episode_id=row.episode_id,
+        )
+        if deadline < target_deadlines.get(target, datetime.max.replace(tzinfo=UTC)):
+            target_deadlines[target] = deadline
+        # A version action covers that movie, so every version stays listed.
+        if media_type is MediaType.MOVIE and scope in ("version", "movie_version"):
+            movie_target = MediaItemTarget(MediaType.MOVIE, int(media_id), "movie")
+            if deadline < target_deadlines.get(
+                movie_target, datetime.max.replace(tzinfo=UTC)
+            ):
+                target_deadlines[movie_target] = deadline
 
-    # the manual date replaces the automatic one: it is when the item really goes
-    movie_candidate_ids.update(manual_by_movie)
-    deadline_by_movie_id.update(manual_by_movie)
-    movie_candidate_version_ids.update(manual_by_version)
-    deadline_by_version_id.update(manual_by_version)
-    series_candidate_ids.update(manual_by_series)
-    deadline_by_series_id.update(manual_by_series)
-
-    if movie_candidate_version_ids:
-        version_rows = (
-            await db.execute(
-                select(
-                    MovieVersion.service,
-                    MovieVersion.service_item_id,
-                    MovieVersion.movie_id,
-                    MovieVersion.id,
-                ).where(MovieVersion.id.in_(movie_candidate_version_ids))
-            )
-        ).all()
-        for service, service_item_id, movie_id, version_id in version_rows:
-            config_id = resolve_config_id(service)
-            _append_config_item_id(
-                movie_expected_by_config,
-                config_id=config_id,
-                item_id=service_item_id,
-            )
-            _record_item_deadline(
-                deadlines_by_config,
-                config_id=config_id,
-                item_id=service_item_id,
-                deadline=deadline_by_version_id.get(int(version_id)),
-            )
-            movie_candidate_ids.add(int(movie_id))
-            # a version-scoped candidate pulls in its whole movie below, so its
-            # deadline has to reach the movie too or those siblings sort last
-            if (
-                version_deadline := deadline_by_version_id.get(int(version_id))
-            ) is not None:
-                _keep_soonest(deadline_by_movie_id, int(movie_id), version_deadline)
-
-    if movie_candidate_ids:
-        movie_version_rows = (
-            await db.execute(
-                select(
-                    MovieVersion.service,
-                    MovieVersion.service_item_id,
-                    MovieVersion.movie_id,
-                ).where(MovieVersion.movie_id.in_(movie_candidate_ids))
-            )
-        ).all()
-        for service, service_item_id, movie_id in movie_version_rows:
-            config_id = resolve_config_id(service)
-            _append_config_item_id(
-                movie_expected_by_config,
-                config_id=config_id,
-                item_id=service_item_id,
-            )
-            _record_item_deadline(
-                deadlines_by_config,
-                config_id=config_id,
-                item_id=service_item_id,
-                deadline=deadline_by_movie_id.get(int(movie_id)),
-            )
-
-        supplemental_movie_rows = (
-            await db.execute(
-                select(
-                    SupplementalMediaMatch.source_service_config_id,
-                    SupplementalMediaMatch.source_item_id,
-                    SupplementalMediaMatch.movie_id,
-                ).where(
-                    SupplementalMediaMatch.media_type == MediaType.MOVIE,
-                    SupplementalMediaMatch.movie_id.in_(movie_candidate_ids),
-                )
-            )
-        ).all()
-        for (
-            source_service_config_id,
-            source_item_id,
-            movie_id,
-        ) in supplemental_movie_rows:
-            _append_config_item_id(
-                movie_expected_by_config,
-                config_id=source_service_config_id,
-                item_id=source_item_id,
-            )
-            _record_item_deadline(
-                deadlines_by_config,
-                config_id=source_service_config_id,
-                item_id=source_item_id,
-                deadline=(
-                    deadline_by_movie_id.get(int(movie_id))
-                    if movie_id is not None
-                    else None
-                ),
-            )
-
-    if series_candidate_ids:
-        series_ref_rows = (
-            await db.execute(
-                select(
-                    SeriesServiceRef.service,
-                    SeriesServiceRef.service_id,
-                    SeriesServiceRef.series_id,
-                ).where(SeriesServiceRef.series_id.in_(series_candidate_ids))
-            )
-        ).all()
-        for service, service_id, series_id in series_ref_rows:
-            config_id = resolve_config_id(service)
-            _append_config_item_id(
-                series_expected_by_config,
-                config_id=config_id,
-                item_id=service_id,
-            )
-            _record_item_deadline(
-                deadlines_by_config,
-                config_id=config_id,
-                item_id=service_id,
-                deadline=deadline_by_series_id.get(int(series_id)),
-            )
-
-        supplemental_series_rows = (
-            await db.execute(
-                select(
-                    SupplementalMediaMatch.source_service_config_id,
-                    SupplementalMediaMatch.source_item_id,
-                    SupplementalMediaMatch.series_id,
-                ).where(
-                    SupplementalMediaMatch.media_type == MediaType.SERIES,
-                    SupplementalMediaMatch.series_id.in_(series_candidate_ids),
-                )
-            )
-        ).all()
-        for (
-            source_service_config_id,
-            source_item_id,
-            series_id,
-        ) in supplemental_series_rows:
-            _append_config_item_id(
-                series_expected_by_config,
-                config_id=source_service_config_id,
-                item_id=source_item_id,
-            )
-            _record_item_deadline(
-                deadlines_by_config,
-                config_id=source_service_config_id,
-                item_id=source_item_id,
-                deadline=(
-                    deadline_by_series_id.get(int(series_id))
-                    if series_id is not None
-                    else None
-                ),
-            )
-
-    return movie_expected_by_config, series_expected_by_config, deadlines_by_config
+    # An explicit schedule overrides the automatic policy date for its target.
+    for schedule in schedules:
+        target_deadlines[MediaItemTarget.from_schedule(schedule.target)] = (
+            ensure_utc(schedule.scheduled_at)
+        )
+    result = await build_leaving_soon_targets(
+        db, target_deadlines, allowed_config_ids={config.id for config in configs}
+    )
+    if series_only:
+        result.seasons = {}
+        result.season_labels = {}
+    return result
 
 
 async def _cleanup_disabled_leaving_soon_collections(
@@ -5942,6 +5701,7 @@ async def _cleanup_disabled_leaving_soon_collections(
             await delete_func(
                 movie_title=previous_titles.movies,
                 series_title=previous_titles.series,
+                seasons_title=previous_titles.seasons,
             )
         except Exception as e:
             LOG.warning(
@@ -5985,13 +5745,12 @@ async def _sync_leaving_soon_collections(db: AsyncSession) -> None:
         return
 
     configs = await _get_enabled_leaving_soon_configs(db)
-    (
-        movie_expected_by_config,
-        series_expected_by_config,
-        deadlines_by_config,
-    ) = await _build_leaving_soon_expected_item_ids(
+    expected = await _build_leaving_soon_expected_item_ids(
         db, configs, membership=settings_row.leaving_soon_collection_membership
     )
+    movie_expected_by_config = expected.movies
+    series_expected_by_config = expected.series
+    deadlines_by_config = expected.deadlines
     updated_last_success_titles = dict(last_success_titles_by_config)
     last_success_changed = False
 
@@ -6020,7 +5779,13 @@ async def _sync_leaving_soon_collections(db: AsyncSession) -> None:
             and previous_titles.series != collection_titles.series
             else None
         )
-        if stale_movie_title or stale_series_title:
+        stale_seasons_title = (
+            previous_titles.seasons
+            if previous_titles is not None
+            and previous_titles.seasons != collection_titles.seasons
+            else None
+        )
+        if stale_movie_title or stale_series_title or stale_seasons_title:
             delete_method = getattr(
                 service_client, "delete_leaving_soon_collections", None
             )
@@ -6037,6 +5802,7 @@ async def _sync_leaving_soon_collections(db: AsyncSession) -> None:
                     await delete_func(
                         movie_title=stale_movie_title,
                         series_title=stale_series_title,
+                        seasons_title=stale_seasons_title,
                     )
                 except Exception as e:
                     service_success = False
@@ -6062,6 +5828,9 @@ async def _sync_leaving_soon_collections(db: AsyncSession) -> None:
                 series_title=collection_titles.series,
                 movie_item_ids=movie_item_ids,
                 series_item_ids=series_item_ids,
+                seasons_title=collection_titles.seasons,
+                season_item_ids=expected.seasons.get(config.id, set()),
+                season_labels=expected.season_labels.get(config.id, {}),
                 collection_sort=collection_sort,
                 item_deadlines=deadlines_by_config.get(config.id, {}),
                 movie_poster=collection_posters.movies,
@@ -6195,19 +5964,11 @@ async def _build_leaving_soon_prune_item_ids(
     db: AsyncSession,
     candidate_ids: Iterable[int],
     configs: list[ServiceConfig],
-) -> tuple[dict[int, set[str]], dict[int, set[str]]]:
-    """Resolve media-server collection item IDs affected by candidate actions.
-
-    Keyed by service_config_id - see _build_leaving_soon_expected_item_ids for
-    how MovieVersion/SeriesServiceRef rows (which have no config_id column of
-    their own) are attributed.
-    """
-    resolve_config_id = _leaving_soon_config_id_resolver(configs)
+) -> LeavingSoonExpectedItems:
+    """Resolve media-server collection item IDs affected by candidate actions."""
     normalized_candidate_ids = {int(candidate_id) for candidate_id in candidate_ids}
-    movie_item_ids: dict[int, set[str]] = {}
-    series_item_ids: dict[int, set[str]] = {}
-    if not normalized_candidate_ids:
-        return movie_item_ids, series_item_ids
+    if not normalized_candidate_ids or not configs:
+        return LeavingSoonExpectedItems()
 
     candidates = (
         (
@@ -6220,106 +5981,37 @@ async def _build_leaving_soon_prune_item_ids(
         .scalars()
         .all()
     )
-    movie_ids = {
-        int(candidate.movie_id)
-        for candidate in candidates
-        if candidate.media_type == MediaType.MOVIE and candidate.movie_id is not None
-    }
-    movie_version_ids = {
-        int(candidate.movie_version_id)
-        for candidate in candidates
-        if candidate.media_type == MediaType.MOVIE
-        and candidate.movie_version_id is not None
-    }
-    series_ids = {
-        int(candidate.series_id)
-        for candidate in candidates
-        if candidate.media_type == MediaType.SERIES and candidate.series_id is not None
-    }
+    now = datetime.now(UTC)
+    targets: dict[MediaItemTarget, datetime] = {}
+    for candidate in candidates:
+        media_id = (
+            candidate.movie_id
+            if candidate.media_type is MediaType.MOVIE
+            else candidate.series_id
+        )
+        if media_id is None:
+            continue
+        scope = candidate_target_scope(candidate)
+        target = MediaItemTarget(
+            media_type=candidate.media_type,
+            media_id=int(media_id),
+            scope=scope,
+            movie_version_id=candidate.movie_version_id,
+            season_id=candidate.season_id,
+            episode_id=candidate.episode_id,
+        )
+        targets[target] = now
+        if candidate.media_type is MediaType.MOVIE and scope in (
+            "version",
+            "movie_version",
+        ):
+            targets[MediaItemTarget(MediaType.MOVIE, int(media_id), "movie")] = now
 
-    if movie_version_ids:
-        version_rows = (
-            await db.execute(
-                select(MovieVersion.service, MovieVersion.service_item_id).where(
-                    MovieVersion.id.in_(movie_version_ids)
-                )
-            )
-        ).all()
-        for service, service_item_id in version_rows:
-            _append_config_item_id(
-                movie_item_ids,
-                config_id=resolve_config_id(service),
-                item_id=service_item_id,
-            )
-
-    if movie_ids:
-        version_rows = (
-            await db.execute(
-                select(MovieVersion.service, MovieVersion.service_item_id).where(
-                    MovieVersion.movie_id.in_(movie_ids)
-                )
-            )
-        ).all()
-        for service, service_item_id in version_rows:
-            _append_config_item_id(
-                movie_item_ids,
-                config_id=resolve_config_id(service),
-                item_id=service_item_id,
-            )
-
-    if movie_ids:
-        supplemental_rows = (
-            await db.execute(
-                select(
-                    SupplementalMediaMatch.source_service_config_id,
-                    SupplementalMediaMatch.source_item_id,
-                ).where(
-                    SupplementalMediaMatch.media_type == MediaType.MOVIE,
-                    SupplementalMediaMatch.movie_id.in_(movie_ids),
-                )
-            )
-        ).all()
-        for source_service_config_id, service_item_id in supplemental_rows:
-            _append_config_item_id(
-                movie_item_ids,
-                config_id=source_service_config_id,
-                item_id=service_item_id,
-            )
-
-    if series_ids:
-        series_ref_rows = (
-            await db.execute(
-                select(SeriesServiceRef.service, SeriesServiceRef.service_id).where(
-                    SeriesServiceRef.series_id.in_(series_ids)
-                )
-            )
-        ).all()
-        for service, service_item_id in series_ref_rows:
-            _append_config_item_id(
-                series_item_ids,
-                config_id=resolve_config_id(service),
-                item_id=service_item_id,
-            )
-
-        supplemental_rows = (
-            await db.execute(
-                select(
-                    SupplementalMediaMatch.source_service_config_id,
-                    SupplementalMediaMatch.source_item_id,
-                ).where(
-                    SupplementalMediaMatch.media_type == MediaType.SERIES,
-                    SupplementalMediaMatch.series_id.in_(series_ids),
-                )
-            )
-        ).all()
-        for source_service_config_id, service_item_id in supplemental_rows:
-            _append_config_item_id(
-                series_item_ids,
-                config_id=source_service_config_id,
-                item_id=service_item_id,
-            )
-
-    return movie_item_ids, series_item_ids
+    return await build_leaving_soon_targets(
+        db,
+        targets,
+        allowed_config_ids={config.id for config in configs},
+    )
 
 
 async def _prune_leaving_soon_before_candidate_actions(
@@ -6344,16 +6036,21 @@ async def _prune_leaving_soon_before_candidate_actions(
         if not enabled:
             return
         configs = await _get_enabled_leaving_soon_configs(db)
-        movie_item_ids, series_item_ids = await _build_leaving_soon_prune_item_ids(
+        expected = await _build_leaving_soon_prune_item_ids(
             db,
             normalized_candidate_ids,
             configs,
         )
 
     for config in configs:
-        service_movie_ids = movie_item_ids.get(config.id, set())
-        service_series_ids = series_item_ids.get(config.id, set())
-        if not service_movie_ids and not service_series_ids:
+        service_movie_ids = expected.movies.get(config.id, set())
+        service_series_ids = expected.series.get(config.id, set())
+        service_season_ids = expected.seasons.get(config.id, set())
+        if (
+            not service_movie_ids
+            and not service_series_ids
+            and not service_season_ids
+        ):
             continue
 
         service_label = f"{config.service_type.value} (config {config.id})"
@@ -6395,6 +6092,8 @@ async def _prune_leaving_soon_before_candidate_actions(
                     series_title=titles.series,
                     movie_item_ids=service_movie_ids,
                     series_item_ids=service_series_ids,
+                    seasons_title=titles.seasons,
+                    season_item_ids=service_season_ids,
                     collection_sort=collection_sort,
                     movie_poster=collection_posters.movies,
                     series_poster=collection_posters.series,
@@ -6403,7 +6102,7 @@ async def _prune_leaving_soon_before_candidate_actions(
             except Exception as e:
                 raise RuntimeError(
                     f"Failed pruning {service_label} Leaving Soon collections "
-                    f"{titles.movies!r} / {titles.series!r}: {e}"
+                    f"{titles.movies!r} / {titles.series!r} / {titles.seasons!r}: {e}"
                 ) from e
 
 

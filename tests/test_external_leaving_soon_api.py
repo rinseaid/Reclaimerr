@@ -212,9 +212,9 @@ async def test_pressure_review_visibility_matches_media_server_collections(clien
         result = await client.get("/api/v1/leaving-soon")
         assert result.status_code == 200
         assert {item["candidate_id"] for item in result.json()["items"]} == expected_ids
-        movies, _, deadlines = await _build_leaving_soon_expected_item_ids(db, [config])
-        assert movies == {config.id: expected_keys}
-        return result.json()["items"], deadlines[config.id]
+        expected = await _build_leaving_soon_expected_item_ids(db, [config])
+        assert expected.movies == {config.id: expected_keys}
+        return result.json()["items"], expected.deadlines[config.id]
 
     await assert_visible({mixed.id}, {"mixed"})
     assert await next_auto_delete_at(db) == NOW + timedelta(days=2)

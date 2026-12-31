@@ -25,10 +25,12 @@ from backend.user_types import (
 )
 from backend.utils.helpers import (
     DEFAULT_LEAVING_SOON_MOVIE_TITLE,
+    DEFAULT_LEAVING_SOON_SEASONS_TITLE,
     DEFAULT_LEAVING_SOON_SERIES_TITLE,
     MAX_LEAVING_SOON_TITLE_LENGTH,
     normalize_leaving_soon_collection_sort,
     normalize_leaving_soon_movie_title,
+    normalize_leaving_soon_seasons_title,
     normalize_leaving_soon_series_title,
 )
 
@@ -468,6 +470,10 @@ class GeneralSettingsResponse(BaseModel):
         default=DEFAULT_LEAVING_SOON_SERIES_TITLE,
         max_length=MAX_LEAVING_SOON_TITLE_LENGTH,
     )
+    leaving_soon_seasons_collection_title: str = Field(
+        default=DEFAULT_LEAVING_SOON_SEASONS_TITLE,
+        max_length=MAX_LEAVING_SOON_TITLE_LENGTH,
+    )
     leaving_soon_collection_membership: LeavingSoonCollectionMembership = (
         LeavingSoonCollectionMembership.ALL_CANDIDATES
     )
@@ -548,13 +554,20 @@ class GeneralSettingsResponse(BaseModel):
         self.leaving_soon_series_collection_title = normalize_leaving_soon_series_title(
             self.leaving_soon_series_collection_title
         )
-        if (
-            self.leaving_soon_movie_collection_title.casefold()
-            == self.leaving_soon_series_collection_title.casefold()
-        ):
+        self.leaving_soon_seasons_collection_title = (
+            normalize_leaving_soon_seasons_title(
+                self.leaving_soon_seasons_collection_title
+            )
+        )
+        normalized_titles = [
+            self.leaving_soon_movie_collection_title,
+            self.leaving_soon_series_collection_title,
+            self.leaving_soon_seasons_collection_title,
+        ]
+        if len({title.casefold() for title in normalized_titles}) != 3:
             raise PydanticCustomError(
                 "leaving_soon_collection_titles",
-                "Leaving Soon movie and series collection titles must be different",
+                "Leaving Soon movie, series, and season collection titles must be different",
             )
         return self
 

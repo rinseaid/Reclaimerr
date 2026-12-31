@@ -47,10 +47,14 @@ class MediaItemTarget:
 
 
 async def load_media_server_items(
-    db: AsyncSession, targets: Iterable[MediaItemTarget]
+    db: AsyncSession,
+    targets: Iterable[MediaItemTarget],
+    *,
+    episodes_are_seasons: bool = False,
 ) -> dict[MediaItemTarget, list[MediaServerItem]]:
+    item_targets = list(dict.fromkeys(targets))
     items: dict[MediaItemTarget, list[MediaServerItem]] = {
-        target: [] for target in targets
+        target: [] for target in item_targets
     }
     if not items:
         return items
@@ -97,12 +101,9 @@ async def load_media_server_items(
         ):
             versions[version.movie_id].append(version)
     series_refs: defaultdict[int, list[SeriesServiceRef]] = defaultdict(list)
-    root_series_ids = {t.media_id for t in items if t.scope == "series"}
-    if root_series_ids:
+    if series_ids:
         for ref in await db.scalars(
-            select(SeriesServiceRef).where(
-                SeriesServiceRef.series_id.in_(root_series_ids)
-            )
+            select(SeriesServiceRef).where(SeriesServiceRef.series_id.in_(series_ids))
         ):
             series_refs[ref.series_id].append(ref)
 
@@ -129,6 +130,8 @@ async def load_media_server_items(
         owners = library_owners[library_id, service]
         if not owners:
             owners = ownership.configs_owning_media_rows(service)
+        if not owners:
+            owners = ownership.configs_owning_service_id_columns(service)
         return next(iter(owners)) if len(owners) == 1 else None
 
     season_ids = {t.season_id for t in items if t.season_id is not None}
@@ -138,7 +141,11 @@ async def load_media_server_items(
             s.id: s
             for s in await db.scalars(select(Season).where(Season.id.in_(season_ids)))
         }
-    episode_ids = {t.episode_id for t in items if t.episode_id is not None}
+    episode_ids = (
+        {t.episode_id for t in items if t.episode_id is not None}
+        if not episodes_are_seasons
+        else set()
+    )
     episodes = {}
     if episode_ids:
         episodes = {
@@ -233,7 +240,7 @@ async def load_media_server_items(
             )
             if season is None or season.series_id != target.media_id:
                 continue
-            if target.scope == "episode":
+            if target.scope == "episode" and not episodes_are_seasons:
                 episode = (
                     episodes.get(target.episode_id)
                     if target.episode_id is not None
@@ -255,17 +262,35 @@ async def load_media_server_items(
                         add(
                             target, match.source_service_config_id, match.source_item_id
                         )
-            elif target.scope == "season":
+            elif target.scope in ("season", "episode"):
+                # Leaving Soon uses a season collection for an episode target.
+                # Silo uses the parent show and a badge with the season number.
                 shared_ids = {
                     Service.PLEX: season.plex_season_rating_key,
                     Service.JELLYFIN: season.jellyfin_season_id,
                     Service.EMBY: season.emby_season_id,
                 }
+                if episodes_are_seasons:
+                    for ref in series_refs[target.media_id]:
+                        if ref.service is Service.SILO:
+                            add(
+                                target,
+                                shared_owner(ref.service, ref.library_id),
+                                ref.service_id,
+                            )
                 for match in linked:
-                    if match.season_id == season.id and match.episode_id is None:
-                        add(
-                            target, match.source_service_config_id, match.source_item_id
-                        )
+                    if (
+                        match.source_service is Service.SILO
+                        and episodes_are_seasons
+                    ):
+                        if match.season_id is None and match.episode_id is None:
+                            add(
+                                target,
+                                match.source_service_config_id,
+                                match.source_item_id,
+                            )
+                    elif match.season_id == season.id and match.episode_id is None:
+                        add(target, match.source_service_config_id, match.source_item_id)
             else:
                 continue
             for service, item_id in shared_ids.items():
