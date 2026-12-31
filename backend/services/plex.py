@@ -607,6 +607,14 @@ class PlexService:
         poster: bytes | None,
         visibility: LeavingSoonVisibility,
     ) -> str | None:
+        # Plex keys collection membership tags by title, so delete replaced
+        # collections first; deleting an old ID after creating a same-titled
+        # replacement strips the tag from the new collection's items.
+        for collection_id in replaced_collection_ids:
+            await self._delete_collection(
+                section_id=section_id, collection_id=collection_id
+            )
+
         new_collection_id = None
         if ordered_item_ids:
             new_collection_id = await self._create_collection(
@@ -636,10 +644,6 @@ class PlexService:
                 visibility=visibility,
             )
 
-        for collection_id in replaced_collection_ids:
-            await self._delete_collection(
-                section_id=section_id, collection_id=collection_id
-            )
         return new_collection_id
 
     async def _get_section_ids_by_type(self, section_type: str) -> list[str]:

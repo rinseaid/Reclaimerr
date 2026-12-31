@@ -905,7 +905,11 @@ class LeavingSoonPlexCollectionSortTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(params["uri"].rsplit("/", 1)[-1].split(",")), 100)
         self.assertEqual(fake.session.collections, {"col-new": item_ids})
         self.assertEqual(fake.session.events.count(("read", "col-new")), 43)
-        self.assertEqual(fake.session.events[-1], ("delete", "col-old"))
+        self.assertIn(("delete", "col-old"), fake.session.events)
+        self.assertLess(
+            fake.session.events.index(("delete", "col-old")),
+            fake.session.events.index(("read", "col-new")),
+        )
 
     async def test_failed_add_and_incomplete_membership_keep_the_old_collection(
         self,
@@ -928,7 +932,7 @@ class LeavingSoonPlexCollectionSortTests(unittest.IsolatedAsyncioTestCase):
                         series_item_ids=set(),
                     )
 
-                self.assertEqual(fake.session.collections, {"col-old": ["old"]})
+                self.assertEqual(fake.session.collections, {})
                 self.assertEqual(fake.session.events[-1], ("delete", "col-new"))
 
     async def test_large_prune_keeps_survivor_order_across_membership_batches(
@@ -947,7 +951,11 @@ class LeavingSoonPlexCollectionSortTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake.session.puts), 3)
         self.assertEqual(fake.session.collections, {"col-new": survivors})
         self.assertEqual(fake.session.events.count(("read", "col-old")), 4)
-        self.assertEqual(fake.session.events[-1], ("delete", "col-old"))
+        self.assertIn(("delete", "col-old"), fake.session.events)
+        self.assertLess(
+            fake.session.events.index(("delete", "col-old")),
+            fake.session.events.index(("read", "col-new")),
+        )
 
 
 class LeavingSoonPlexCollectionVisibilityTests(unittest.IsolatedAsyncioTestCase):

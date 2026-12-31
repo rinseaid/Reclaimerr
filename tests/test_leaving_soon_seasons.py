@@ -432,3 +432,46 @@ class PlexSeasonCollectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(created_key, "999")
         self.assertEqual(fake.calls[0]["type"], "3")
+
+    async def test_plex_replace_collection_deletes_old_before_creating_new(self) -> None:
+        events: list[str] = []
+
+        class FakePlex(PlexService):
+            def __init__(self) -> None:
+                pass
+
+            async def _delete_collection(
+                self, *, section_id: str, collection_id: str
+            ) -> None:
+                events.append(f"delete:{collection_id}")
+
+            async def _create_collection(self, **kwargs: Any) -> str:
+                events.append(f"create:{kwargs['collection_title']}")
+                return "new-1"
+
+            async def _apply_collection_poster(self, **kwargs: Any) -> str | None:
+                return kwargs["collection_id"]
+
+            async def _apply_collection_sort(self, **kwargs: Any) -> str | None:
+                return kwargs["collection_id"]
+
+            async def _apply_collection_visibility(self, **kwargs: Any) -> None:
+                return None
+
+        fake = FakePlex()
+        from backend.enums import LeavingSoonCollectionSort
+        from backend.utils.helpers import LeavingSoonVisibility
+
+        result = await fake._replace_collection(
+            section_id="2",
+            section_type="season",
+            collection_title="Leaving Soon [Seasons]",
+            existing_collection_ids=["old-1"],
+            replaced_collection_ids=["old-1"],
+            ordered_item_ids=["s1"],
+            collection_sort=LeavingSoonCollectionSort.DEFAULT,
+            poster=None,
+            visibility=LeavingSoonVisibility(),
+        )
+        self.assertEqual(result, "new-1")
+        self.assertEqual(events, ["delete:old-1", "create:Leaving Soon [Seasons]"])
