@@ -193,6 +193,8 @@ class SiloCollectionClient(SiloClient):
             "label_mode": "static",
             "source": "items",
             "default_enabled": True,
+            "default_position": "bottom-left",
+            "default_accent": "#f59e0b",
         }
         if exists:
             conditional_headers = {

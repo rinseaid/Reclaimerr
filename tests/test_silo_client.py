@@ -103,6 +103,8 @@ def test_silo_sync_creates_season_collection_and_card_badges(monkeypatch):
                     "label_mode": "static",
                     "source": "items",
                     "default_enabled": True,
+                    "default_position": "bottom-left",
+                    "default_accent": "#f59e0b",
                 },
                 timeout=30,
             ),
